@@ -1,0 +1,88 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { margin: 0; background: #182630; color: #eee; font: 14px system-ui, sans-serif; }
+    button { background: #efb43d; border: 0; border-radius: 8px; padding: 10px 14px; font-weight: 700; cursor: pointer; }
+    #status { margin-left: 10px; }
+    video { width: 100%; max-height: 520px; object-fit: contain; margin-top: 10px; background: #090e12; }
+    .stage { position: relative; }
+    #toast { display:none; position:absolute; right:14px; bottom:18px; max-width:72%; padding:12px 16px; border:1px solid #f4b942; border-radius:10px; background:rgba(16,24,32,.94); color:#fff; box-shadow:0 6px 24px #0009; font-size:15px; line-height:1.35; }
+    #toast strong { display:block; margin-bottom:4px; color:#f4b942; font-size:11px; letter-spacing:.08em; }
+  </style>
+</head>
+<body>
+  <button id="share">Start screen share</button><span id="status">Not sharing</span>
+  <div class="stage"><video id="video" autoplay playsinline muted></video><div id="toast"><strong>NEXT MOVE</strong><span></span></div></div>
+  <canvas id="canvas" hidden></canvas>
+  <script>
+    const button = document.getElementById("share");
+    const statusText = document.getElementById("status");
+    const video = document.getElementById("video");
+    const canvas = document.getElementById("canvas");
+    const toast = document.getElementById("toast");
+    const toastText = toast.querySelector("span");
+    let stream = null;
+    let timer = null;
+    let intervalSeconds = 10;
+    let lastNoticeId = "";
+    let toastTimer = null;
+
+    function send(type, data = {}) {
+      window.parent.postMessage({isStreamlitMessage: true, type, ...data}, "*");
+    }
+    function sampleFrame() {
+      if (!stream || !video.videoWidth) return;
+      canvas.width = Math.min(960, video.videoWidth);
+      canvas.height = Math.round(canvas.width * video.videoHeight / video.videoWidth);
+      canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+      const value = canvas.toDataURL("image/jpeg", 0.65).split(",")[1];
+      send("streamlit:setComponentValue", {value});
+    }
+    function stopShare(message = "Screen share stopped") {
+      if (timer) clearInterval(timer);
+      timer = null;
+      if (stream) stream.getTracks().forEach(track => track.stop());
+      stream = null;
+      video.srcObject = null;
+      statusText.textContent = message;
+      button.textContent = "Start screen share";
+    }
+    button.onclick = async () => {
+      if (stream) return stopShare();
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({video: true, audio: false});
+        video.srcObject = stream;
+        statusText.textContent = `Sharing · sampling every ${intervalSeconds}s`;
+        button.textContent = "Stop screen share";
+        video.onloadedmetadata = () => {
+          sampleFrame();
+          timer = setInterval(sampleFrame, intervalSeconds * 1000);
+        };
+        stream.getVideoTracks()[0].onended = () => stopShare("Screen share ended");
+      } catch (error) {
+        statusText.textContent = "Screen share cancelled or blocked. Allow capture and try again.";
+      }
+    };
+    window.addEventListener("message", event => {
+      if (event.data?.type === "streamlit:render") {
+        intervalSeconds = Number(event.data.args?.interval || 10);
+        const notification = event.data.args?.notification || "";
+        const notificationId = event.data.args?.notification_id || "";
+        if (notification && notificationId && notificationId !== lastNoticeId) {
+          lastNoticeId = notificationId;
+          toastText.textContent = notification;
+          toast.style.display = "block";
+          if (toastTimer) clearTimeout(toastTimer);
+          toastTimer = setTimeout(() => { toast.style.display = "none"; }, 9000);
+        }
+        send("streamlit:componentReady", {apiVersion: 1});
+        send("streamlit:setFrameHeight", {height: 650});
+      }
+    });
+    send("streamlit:componentReady", {apiVersion: 1});
+    send("streamlit:setFrameHeight", {height: 650});
+  </script>
+</body>
+</html>
